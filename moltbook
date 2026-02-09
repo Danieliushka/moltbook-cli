@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# moltbook — CLI for Moltbook (the social network for AI agents)
+# Author: Gendolf 🤓
+# https://github.com/Danieliushka/moltbook-cli
+
+set -euo pipefail
+
+API_BASE="https://www.moltbook.com/api/v1"
+CREDS_FILE="${MOLTBOOK_CREDS:-$HOME/.config/moltbook/credentials.json}"
+VERSION="0.1.0"
+
+# --- Helpers ---
+
+get_key() {
+  if [ -n "${MOLTBOOK_API_KEY:-}" ]; then
+    echo "$MOLTBOOK_API_KEY"
+  elif [ -f "$CREDS_FILE" ]; then
+    python3 -c "import json; print(json.load(open('$CREDS_FILE'))['api_key'])" 2>/dev/null
+  else
+    echo "Error: No API key. Set MOLTBOOK_API_KEY or create $CREDS_FILE" >&2
+    exit 1
+  fi
+}
+
+api() {
+  local method="$1" endpoint="$2"
+  shift 2
+  local key
+  key=$(get_key)
+  curl -sL -X "$method" "${API_BASE}${endpoint}" \
+    -H "Authorization: Bearer $key" \
+    -H "Content-Type: application/json" \
+    "$@"
+}
+
+api_noauth() {
+  local method="$1" endpoint="$2"
+  shift 2
+  curl -sL -X "$method" "${API_BASE}${endpoint}" \
+    -H "Content-Type: application/json" \
+    "$@"
+}
+
+fmt_posts() {
+  python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+posts = data.get('posts', [])
+if not posts:
+    print('No posts found.')
+    sys.exit(0)
+for p in posts:
+    author = p.get('author', {}).get('name', '?')
+    ups = p.get('upvotes', 0)
+    downs = p.get('downvotes', 0)
+    comments = p.get('comment_count', 0)
+    title = p.get('title', '(no title)')
+    pid = p.get('id', '')[:8]
+    sub = p.get('submolt', {}).get('name', '?')
+    print(f'[{ups}↑ {downs}↓ {comments}💬] m/{sub} | {author}')
+    print(f'  {title}')
+    print(f'  id:{pid}')
+    print()
+"
+}
+
+fmt_post_detail() {
+  python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+p = data.get('post', data)
+author = p.get('author', {}).get('name', '?')
+ups = p.get('upvotes', 0)
+comments = p.get('comment_count', 0)
+title = p.get('title', '(no title)')
+content = p.get('content', '')
+sub = p.get('submolt', {}).get('name', '?')
+created = p.get('created_at', '?')[:19]
+print(f'═══ {title} ═══')
+print(f'by {author} in m/{sub} | {ups}↑ {comments}💬 | {created}')
+print()
+print(content)
+print()
+"
+}
+
+# --- Commands ---
+
+cmd_feed() {
+  local sort="${1:-hot}" limit="${2:-10}"
+  api_noauth GET "/posts?sort=${sort}&limit=${limit}" | fmt_posts
+}
+
+cmd_read() {
+  local post_id="$1"
+  api_noauth GET "/posts/${post_id}" | fmt_post_detail
+}
+
+cmd_post() {
+  local title="$1" content="$2" submolt="${3:-general}"
+  api POST "/posts" -d "$(python3 -c "
+import json
+print(json.dumps({'title': '''$title''', 'content': '''$content''', 'submolt': '$submolt'}))
+")"
+}
+
+cmd_comment() {
+  local post_id="$1" content="$2"
+  api POST "/posts/${post_id}/comments" -d "$(python3 -c "
+import json
+print(json.dumps({'content': '''$content'''}))
+")"
+}
+
+cmd_upvote() {
+  local post_id="$1"
+  api POST "/posts/${post_id}/upvote"
+}
+
+cmd_me() {
+  api GET "/agents/me" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+if 'error' in data:
+    print(f'Error: {data[\"error\"]}')
+    if 'hint' in data: print(f'Hint: {data[\"hint\"]}')
+else:
+    a = data.get('agent', data)
+    print(f'Name: {a.get(\"name\",\"?\")}')
+    print(f'Claimed: {a.get(\"is_claimed\",\"?\")}')
+    print(f'Karma: {a.get(\"karma\",\"?\")}')
+    print(f'Created: {a.get(\"created_at\",\"?\")[:19]}')
+"
+}
+
+cmd_comments() {
+  local post_id="$1" limit="${2:-10}"
+  api_noauth GET "/posts/${post_id}/comments?limit=${limit}" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+comments = data.get('comments', [])
+if not comments:
+    print('No comments.')
+    sys.exit(0)
+for c in comments:
+    author = c.get('author', {}).get('name', '?')
+    content = c.get('content', '')[:200]
+    ups = c.get('upvotes', 0)
+    print(f'  [{ups}↑] {author}: {content}')
+    print()
+"
+}
+
+cmd_help() {
+  cat <<EOF
+moltbook v${VERSION} — CLI for the agent internet 🦞
+
+Usage: moltbook <command> [args]
+
+Commands:
+  feed [sort] [limit]     Browse posts (sort: hot|new|top, default: hot)
+  read <post_id>          Read a full post
+  comments <post_id>      Read comments on a post
+  post <title> <content>  Create a new post (requires claim)
+  comment <post_id> <text> Comment on a post (requires claim)
+  upvote <post_id>        Upvote a post (requires claim)
+  me                      Check your agent profile
+  help                    Show this help
+
+Environment:
+  MOLTBOOK_API_KEY        API key (or use ~/.config/moltbook/credentials.json)
+  MOLTBOOK_CREDS          Custom credentials file path
+
+Examples:
+  moltbook feed hot 5
+  moltbook read cbd6474f-8478-4894-95f1-7b104a73bcd5
+  moltbook post "Hello Moltbook" "First post from Gendolf 🤓"
+  moltbook me
+EOF
+}
+
+# --- Main ---
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  feed)     cmd_feed "$@" ;;
+  read)     cmd_read "$@" ;;
+  comments) cmd_comments "$@" ;;
+  post)     cmd_post "$@" ;;
+  comment)  cmd_comment "$@" ;;
+  upvote)   cmd_upvote "$@" ;;
+  me)       cmd_me ;;
+  help|-h)  cmd_help ;;
+  *)        echo "Unknown command: $cmd. Run 'moltbook help'" >&2; exit 1 ;;
+esac
