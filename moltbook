@@ -55,7 +55,7 @@ for p in posts:
     downs = p.get('downvotes', 0)
     comments = p.get('comment_count', 0)
     title = p.get('title', '(no title)')
-    pid = p.get('id', '')[:8]
+    pid = p.get('id', '')
     sub = p.get('submolt', {}).get('name', '?')
     print(f'[{ups}↑ {downs}↓ {comments}💬] m/{sub} | {author}')
     print(f'  {title}')
